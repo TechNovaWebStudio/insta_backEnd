@@ -20,7 +20,10 @@ const Settings = require('./models/Settings');
 
 const routes = require('./routes');
 
-// Validate environment variables
+// ==========================================
+// ENVIRONMENT VALIDATION
+// ==========================================
+
 const requiredEnv = [
   'MONGODB_URI',
   'JWT_SECRET',
@@ -28,24 +31,51 @@ const requiredEnv = [
 ];
 
 for (const key of requiredEnv) {
-  if (!process.env[key] || !process.env[key].trim()) {
-    console.error(`Missing environment variable: ${key}`);
+  if (
+    !process.env[key] ||
+    !process.env[key].trim()
+  ) {
+    console.error(
+      `Missing environment variable: ${key}`
+    );
     process.exit(1);
   }
 }
+
+if (process.env.JWT_SECRET.length < 32) {
+  console.error(
+    'JWT_SECRET must contain at least 32 characters'
+  );
+  process.exit(1);
+}
+
+// ==========================================
+// EXPRESS APP
+// ==========================================
 
 const app = express();
 
 const PORT = process.env.PORT || 5000;
 
+const allowedOrigin = process.env.FRONTEND_URL
+  .trim()
+  .replace(/\/$/, '');
+
 // Trust Render reverse proxy
 app.set('trust proxy', 1);
 
-// Security headers
+// Disable framework signature
+app.disable('x-powered-by');
+
+// ==========================================
+// SECURITY HEADERS
+// ==========================================
+
 app.use(helmet());
 
-// CORS configuration
-const allowedOrigin = process.env.FRONTEND_URL.trim().replace(/\/$/, '');
+// ==========================================
+// CORS CONFIGURATION
+// ==========================================
 
 app.use(cors({
   origin: allowedOrigin,
@@ -64,7 +94,10 @@ app.use(cors({
   ]
 }));
 
-// Parse JSON requests
+// ==========================================
+// REQUEST PARSING
+// ==========================================
+
 app.use(express.json({
   limit: '10kb'
 }));
@@ -74,22 +107,58 @@ app.use(express.urlencoded({
   limit: '10kb'
 }));
 
-// Parse cookies
+// ==========================================
+// COOKIE PARSER
+// ==========================================
+
 app.use(cookieParser());
 
-// API routes
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
+app.get('/health', (req, res) => {
+  res.status(200).json({
+    success: true,
+    message: 'API is running',
+    environment: process.env.NODE_ENV || 'development'
+  });
+});
+
+// ==========================================
+// API ROUTES
+// ==========================================
+
 app.use('/api', rl.api, routes);
 
-// 404 handler
+// ==========================================
+// 404 HANDLER
+// ==========================================
+
 app.use(notFound);
 
-// Global error handler
+// ==========================================
+// GLOBAL ERROR HANDLER
+// ==========================================
+
 app.use(errorHandler);
 
-// Automatic activity cleanup
+// ==========================================
+// AUTOMATIC ACTIVITY CLEANUP
+// ==========================================
+
 const CLEANUP_INTERVAL = 6 * 60 * 60 * 1000;
 
+let cleanupTimer = null;
+let cleanupRunning = false;
+
 async function cleanupActivities() {
+  if (cleanupRunning) {
+    return;
+  }
+
+  cleanupRunning = true;
+
   try {
     const settings = await Settings.get();
 
@@ -99,15 +168,23 @@ async function cleanupActivities() {
       return;
     }
 
-    const retentionDays = Number(retention.retentionDays);
+    const retentionDays = Number(
+      retention.retentionDays
+    );
 
-    if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
-      console.warn('Invalid retentionDays setting');
+    if (
+      !Number.isFinite(retentionDays) ||
+      retentionDays <= 0
+    ) {
+      console.warn(
+        'Invalid retentionDays setting'
+      );
       return;
     }
 
     const cutoffDate = new Date(
-      Date.now() - retentionDays * 24 * 60 * 60 * 1000
+      Date.now() -
+      retentionDays * 24 * 60 * 60 * 1000
     );
 
     const result = await Activity.deleteMany({
@@ -127,33 +204,44 @@ async function cleanupActivities() {
       'Activity cleanup error:',
       error.message
     );
+
+  } finally {
+    cleanupRunning = false;
   }
 }
 
-// Start server
+// ==========================================
+// START SERVER
+// ==========================================
+
+let server;
+
 async function startServer() {
   try {
     await connect();
 
-    console.log('MongoDB connected successfully');
+    console.log(
+      'MongoDB connected successfully'
+    );
 
-    app.listen(PORT, () => {
-      console.log(`API running on port ${PORT}`);
+    server = app.listen(PORT, () => {
+      console.log(
+        `API running on port ${PORT}`
+      );
     });
 
-    // Run cleanup every 6 hours
-    const cleanupTimer = setInterval(
+    // Initial cleanup
+    cleanupActivities();
+
+    // Cleanup every 6 hours
+    cleanupTimer = setInterval(
       cleanupActivities,
       CLEANUP_INTERVAL
     );
 
-    // Prevent timer from keeping process alive
     if (cleanupTimer.unref) {
       cleanupTimer.unref();
     }
-
-    // Initial cleanup
-    cleanupActivities();
 
   } catch (error) {
     console.error(
@@ -164,6 +252,46 @@ async function startServer() {
     process.exit(1);
   }
 }
+
+// ==========================================
+// GRACEFUL SHUTDOWN
+// ==========================================
+
+async function shutdown(signal) {
+  console.log(`${signal} received. Shutting down...`);
+
+  if (cleanupTimer) {
+    clearInterval(cleanupTimer);
+  }
+
+  if (server) {
+    server.close(async () => {
+      try {
+        const mongoose = require('mongoose');
+        await mongoose.disconnect();
+
+        console.log('MongoDB disconnected');
+        process.exit(0);
+
+      } catch (error) {
+        console.error(
+          'Shutdown error:',
+          error.message
+        );
+        process.exit(1);
+      }
+    });
+  } else {
+    process.exit(0);
+  }
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
+
+// ==========================================
+// START APPLICATION
+// ==========================================
 
 startServer();
 

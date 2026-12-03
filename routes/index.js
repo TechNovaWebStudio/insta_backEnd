@@ -1,29 +1,203 @@
-const r = require('express').Router();
+
+const express = require('express');
 const { body } = require('express-validator');
-const { protect, authorize } = require('../middleware/authMiddleware');
-const { validate } = require('../middleware/errorMiddleware');
+
+const router = express.Router();
+
+// Middleware
+const {
+  protect,
+  authorize
+} = require('../middleware/authMiddleware');
+
+const {
+  validate
+} = require('../middleware/errorMiddleware');
+
 const rl = require('../middleware/rateLimitMiddleware');
-const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-const v = require('../controllers/visitorController'), a = require('../controllers/adminController'),
-  act = require('../controllers/activityController'), an = require('../controllers/analyticsController'), st = require('../controllers/settingsController');
 
-r.post('/visitor/login-event', rl.visitorEvent, body('identifier').isString().trim().isLength({ min: 1, max: 254 }), validate, wrap(v.loginEvent));
-r.post('/visitor/logout-event', wrap(v.logoutEvent));
-r.get('/visitor/welcome', v.welcome);
+// Controllers
+const visitorController = require('../controllers/visitorController');
+const adminController = require('../controllers/adminController');
+const activityController = require('../controllers/activityController');
+const analyticsController = require('../controllers/analyticsController');
+const settingsController = require('../controllers/settingsController');
 
-r.post('/admin/login', rl.adminLogin, body('email').isEmail(), body('password').isString().isLength({ min: 1, max: 200 }), validate, wrap(a.login));
-r.post('/admin/logout', a.logout);
+// Async error handler
+const wrap = (fn) => (req, res, next) => {
+  Promise.resolve(fn(req, res, next)).catch(next);
+};
 
-r.use('/admin', protect);
-r.get('/admin/profile', a.profile);
-r.post('/admin/change-password', body('currentPassword').isString(), body('newPassword').isLength({ min: 10, max: 200 }), validate, wrap(a.changePassword));
-r.get('/admin/dashboard/overview', wrap(an.overview));
-r.get('/admin/dashboard/statistics', wrap(an.overview));
-r.get('/admin/activities/export', wrap(act.exportCsv));
-r.get('/admin/activities', wrap(act.list));
-r.get('/admin/activities/:id', wrap(act.get));
-r.delete('/admin/activities/:id', authorize('superadmin'), wrap(act.remove));
-for (const k of ['daily', 'weekly', 'monthly', 'devices', 'browsers']) r.get(`/admin/analytics/${k}`, wrap(an[k]));
-r.get('/admin/settings', wrap(st.get));
-r.put('/admin/settings', authorize('superadmin'), wrap(st.update));
-module.exports = r;
+// ==========================================
+// VISITOR ROUTES
+// ==========================================
+
+// Visitor login event
+router.post(
+  '/visitor/login-event',
+  rl.visitorEvent,
+  body('identifier')
+    .isString()
+    .trim()
+    .isLength({ min: 1, max: 254 }),
+  validate,
+  wrap(visitorController.loginEvent)
+);
+
+// Visitor logout event
+router.post(
+  '/visitor/logout-event',
+  wrap(visitorController.logoutEvent)
+);
+
+// Visitor welcome
+router.get(
+  '/visitor/welcome',
+  wrap(visitorController.welcome)
+);
+
+
+// ==========================================
+// ADMIN AUTH ROUTES
+// ==========================================
+
+// Admin login (PUBLIC)
+router.post(
+  '/admin/login',
+  rl.adminLogin,
+  body('email')
+    .isEmail()
+    .normalizeEmail(),
+  body('password')
+    .isString()
+    .isLength({ min: 1, max: 200 }),
+  validate,
+  wrap(adminController.login)
+);
+
+// Admin logout
+router.post(
+  '/admin/logout',
+  wrap(adminController.logout)
+);
+
+
+// ==========================================
+// ADMIN PROTECTED ROUTES
+// ==========================================
+
+// Authentication required for all routes below
+router.use('/admin', protect);
+
+
+// Admin profile
+router.get(
+  '/admin/profile',
+  wrap(adminController.profile)
+);
+
+
+// Change admin password
+router.post(
+  '/admin/change-password',
+  body('currentPassword')
+    .isString()
+    .isLength({ min: 1, max: 200 }),
+  body('newPassword')
+    .isString()
+    .isLength({ min: 10, max: 200 }),
+  validate,
+  wrap(adminController.changePassword)
+);
+
+
+// ==========================================
+// ADMIN DASHBOARD
+// ==========================================
+
+// Dashboard overview
+router.get(
+  '/admin/dashboard/overview',
+  wrap(analyticsController.overview)
+);
+
+// Dashboard statistics
+router.get(
+  '/admin/dashboard/statistics',
+  wrap(analyticsController.overview)
+);
+
+
+// ==========================================
+// ADMIN ACTIVITIES
+// ==========================================
+
+// Export activities CSV
+router.get(
+  '/admin/activities/export',
+  wrap(activityController.exportCsv)
+);
+
+// List activities
+router.get(
+  '/admin/activities',
+  wrap(activityController.list)
+);
+
+// Get activity by ID
+router.get(
+  '/admin/activities/:id',
+  wrap(activityController.get)
+);
+
+// Delete activity (SUPERADMIN ONLY)
+router.delete(
+  '/admin/activities/:id',
+  authorize('superadmin'),
+  wrap(activityController.remove)
+);
+
+
+// ==========================================
+// ADMIN ANALYTICS
+// ==========================================
+
+const analyticsRoutes = [
+  'daily',
+  'weekly',
+  'monthly',
+  'devices',
+  'browsers'
+];
+
+analyticsRoutes.forEach((route) => {
+  router.get(
+    `/admin/analytics/${route}`,
+    wrap(analyticsController[route])
+  );
+});
+
+
+// ==========================================
+// ADMIN SETTINGS
+// ==========================================
+
+// Get settings
+router.get(
+  '/admin/settings',
+  wrap(settingsController.get)
+);
+
+// Update settings (SUPERADMIN ONLY)
+router.put(
+  '/admin/settings',
+  authorize('superadmin'),
+  wrap(settingsController.update)
+);
+
+
+// ==========================================
+// EXPORT ROUTER
+// ==========================================
+
+module.exports = router;
